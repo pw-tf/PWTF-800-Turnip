@@ -1,0 +1,41 @@
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index 5b9bc71..f12121a 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -1751,6 +1751,36 @@ tu_physical_device_init(struct tu_physical_device *device,
+                                      &device->config_gmem,
+                                      &device->config_sysmem);
+ 
++      /* The carveout math above subtracts the CCU/VPC cache windows from
++       * the GMEM size with no validation: if they don't fit (undersized
++       * TU_GMEM, or a bad per-GPU cache config), the unsigned offsets
++       * wrap and the hardware gets garbage windows - rendering corruption
++       * and hangs instead of a clean failure. Detect the wrap and fall
++       * back to sysmem rendering, and log the layout either way so
++       * device bring-up is diagnosable from logcat (tag MESA).
++       */
++      if (device->usable_gmem_size_gmem > device->gmem_size ||
++          device->config_gmem.depth_ccu_offset > device->gmem_size) {
++         mesa_loge("GMEM cache carveouts exceed GMEM size %u "
++                   "(usable=%u ccu color@%u depth@%u) - "
++                   "disabling GMEM rendering",
++                   device->gmem_size, device->usable_gmem_size_gmem,
++                   device->config_gmem.color_ccu_offset,
++                   device->config_gmem.depth_ccu_offset);
++         device->dev_info.props.disable_gmem = true;
++         device->usable_gmem_size_gmem = 0;
++      } else {
++         mesa_logi("GMEM layout: size=%u usable=%u | gmem ccu color@%u "
++                   "depth@%u | sysmem ccu color@%u depth@%u%s",
++                   device->gmem_size, device->usable_gmem_size_gmem,
++                   device->config_gmem.color_ccu_offset,
++                   device->config_gmem.depth_ccu_offset,
++                   device->config_sysmem.color_ccu_offset,
++                   device->config_sysmem.depth_ccu_offset,
++                   device->dev_info.props.disable_gmem ?
++                      " (GMEM rendering disabled)" : "");
++      }
++
+       if (!instance->drirc.misc.dont_reserve_descriptor_set) {
+          device->usable_sets = device->reserved_set_idx = device->info->props.max_sets - 1;
+       } else {

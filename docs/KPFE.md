@@ -41,6 +41,11 @@ configuration needed. Other GPUs (A840, A825, 7XX, 6XX) are unaffected
 and keep their normal GMEM/autotuner behaviour, so the zip is still safe
 to install on non-KPFE devices.
 
+The same patch also shrinks the **sysmem depth CCU window** from the
+a8xx_gen1 default (FULL 256 KB per CCU) to A829's HALF 128 KB: the
+oversized window caused black squares flashing on the ground in TOTK
+(Eden), and the shrink was confirmed on-device to fix it.
+
 Performance note: for PC-game emulation (Winlator/FEX/DXVK workloads)
 GMEM rarely helps anyway — the maintainer's own release notes call it
 "pretty much useless for PC emulation". Native Android games may lose a
@@ -161,12 +166,31 @@ This variant (see `patches-kpfe-gmem/kpfe-a830-gmem-experiment.patch`):
 
 ### Test results so far
 
-* **v0.x (HALF/128K CCU windows): FAILED on TOTK/Eden** — the device
-  locks up as soon as shader building starts (new pipelines → new render
-  passes → GMEM path → fault/recovery loop). The first CCU guess didn't
-  fix the faults. Note that a large part of the *perceived* lockup was
-  also the missing shader cache (fixed separately, see above) — retest
-  after the cache lands before drawing final conclusions.
+* **v0.x (HALF/128K CCU windows): FAILED on TOTK/Eden** — locked up
+  once shaders started building. The first CCU guess didn't fix GMEM.
+* **v0.4 on-device data (kpfe-report, 2026-07-07):**
+  * KGSL sysfs shows **9 GPU faults, 0 IOMMU page faults** for the Eden
+    process — on the KPFE the GMEM failures present as **hangs**, not
+    the write page faults described upstream. That points away from
+    simple out-of-bounds CCU writes and toward the tiling path itself
+    (VSC/binning/preemption interaction).
+  * A captured "lockup" contained **zero GPU faults** — it was 454
+    consecutive pipeline compiles (Eden entering a new area). Compile
+    storms and GPU hangs are two separate problems; enable Eden's
+    *asynchronous shaders* to soften the former.
+  * `TU_GMEM` values at/below ~2.3 MB **crash or corrupt**: the CCU/VPC
+    carveouts (~2.21 MB with this config) underflow the layout math —
+    a real driver bug, now guarded (see below). The earlier T2
+    instructions with 1–2 MB values were invalid; use ≥ 2.4 MB.
+  * The sysmem depth-window shrink **fixed the TOTK black squares** —
+    confirmed on-device, now promoted into the stable build.
+
+Since v0.5 both builds also include a **GMEM layout guard + logging**
+(`patches-kpfe-common/kpfe-gmem-layout-guard.patch`): if the cache
+carveouts don't fit in GMEM the driver logs an error and falls back to
+sysmem instead of wrapping the offsets and hanging, and every device
+creation logs one line with the kernel-reported GMEM size and computed
+CCU offsets — visible via `adb logcat -s MESA`.
 
 Next diagnostics, in order of information value (all runtime, no
 rebuild — set these on the **gmem** build):

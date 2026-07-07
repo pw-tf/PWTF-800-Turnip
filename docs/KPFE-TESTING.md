@@ -62,19 +62,29 @@ session recompiled everything.
 3. **Report:** was session 2 clearly smoother than session 1? Also
    compare against how v0.1 felt if you remember.
 
-### T2 — The decisive GMEM test (gmem zip)
+### T2 — The GMEM shrink test (gmem zip, v0.5+, corrected)
 
-This single test decides whether the GMEM experiment continues.
+> The original T2 asked for 1–2 MB values. **Those were invalid** — the
+> CCU/VPC carveouts need ~2.21 MB by themselves, so small values made
+> the layout math wrap (crashes, missing grass). v0.5+ guards against
+> this and logs the layout instead.
 
-1. Install the **gmem** zip.
-2. `adb shell setprop debug.mesa.tu.gmem 1048576`
-3. Launch any game that locked up (TOTK is fine). Play 5 minutes.
-4. **If it runs without locking up:** the faults are an overflow near
-   the top of GMEM. Repeat with `1572864`, then `2097152`, then
-   `2621440` and report the largest value that still works.
-5. **If it still locks up at 1048576:** stop, clear the property, and
-   run T3 — the CCU theory is dead and we need the fault details.
-6. Clear the property afterwards.
+1. Install the **gmem** zip (v0.5 or later), clear any old props:
+   `adb shell setprop debug.mesa.tu.gmem ""`
+2. Launch any game, then grab the driver's layout line:
+   `adb logcat -d -s MESA | grep -i gmem`
+   **Send that line** — it tells us the kernel-reported GMEM size and
+   the computed cache offsets (ground truth we don't have yet).
+3. Then test with progressively smaller-but-valid sizes:
+   `adb shell setprop debug.mesa.tu.gmem 2621440` (2.5 MB), and if the
+   layout line reports more than 3 MB total, also `2883584` and
+   `3145728`. Force-stop + relaunch the game between values.
+4. **Report per value:** clean / glitchy / hang, plus the MESA layout
+   line. If shrinking below the kernel-reported size stops the hangs,
+   the failure is at the top of GMEM; if hangs persist at every valid
+   size, the bug is in the tiling path itself and the gmem variant gets
+   parked until upstream fixes it.
+5. Clear the property afterwards.
 
 ### T3 — Fault capture during a lockup
 
@@ -114,6 +124,28 @@ If the game runs in GameNative/GameHub, one more data point is gold:
 run the same scene once with the **stock system driver** instead of
 Turnip and note both FPS numbers. That measures how much headroom
 Turnip actually has on this GPU.
+
+## Finding from the first report: the GPU is clock-starved
+
+The 2026-07-07 report showed the GPU running at **160–342 MHz of the
+1100 MHz maximum** during gameplay, at ~76% busy, with zero thermal
+throttling (GPU ≈ 50 °C). The stock DCVS governor simply never ramps
+for emulator-style workloads — likely the single biggest performance
+loss on the device right now, and it affects every driver equally.
+
+Things to try, in order:
+
+1. **AYANEO's performance mode** (the built-in AYASpace/performance
+   overlay): set the highest GPU/TDP profile and rerun the 60-second
+   sample (`kpfe-report.sh` step 3). If `gpuclk` now reaches
+   700–1100 MHz under load, that's the fix — no driver change needed.
+2. **Root:** `adb shell su -c 'echo 900 > /sys/class/kgsl/kgsl-3d0/min_clock_mhz'`
+   pins the floor near the top for a test session (revert with
+   `echo 160 > …`). If FPS scales with the clock, we know exactly what
+   was lost.
+3. Also note the prime CPU cores hit 86–91 °C while the GPU idled at
+   50 °C — in Eden the CPU side (JIT + driver compile) is the thermal
+   hot spot, which async shaders and the disk cache (T1) directly help.
 
 ## What to send back
 
